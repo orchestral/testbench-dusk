@@ -1,5 +1,6 @@
 <?php
 
+use Amp\ByteStream\ReadableResourceStream;
 use Amp\Http\Server\DefaultErrorHandler;
 use Amp\Http\Server\FormParser\FormParser;
 use Amp\Http\Server\Middleware;
@@ -19,6 +20,7 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\Mime\MimeTypes;
 
+use function Amp\ByteStream\buffer;
 use function Amp\Http\Server\FormParser\parseContentBoundary;
 use function Amp\Http\Server\Middleware\stackMiddleware;
 use function Amp\trapSignal;
@@ -26,8 +28,9 @@ use function Orchestra\Sidekick\Filesystem\join_paths;
 use function Orchestra\Testbench\Dusk\default_skeleton_path;
 
 // Long running server based on `amphp/http-server`. Similar to `server.php`,
-// the application is reconstructed on every request based on the calling
-// Test Class, so the server always reflects the latest stash.
+// the application is reconstructed on every request (in a forked process when
+// available) based on the calling Test Class, so the server always reflects
+// the latest stash.
 
 require is_file(__DIR__.'/../vendor/autoload.php')
     ? __DIR__.'/../vendor/autoload.php'
@@ -44,7 +47,143 @@ $port = $input->hasParameterOption('--port') ? (int) $input->getParameterOption(
 // without building the application.
 $basePath = ($_SERVER['APP_BASE_PATH'] ?? getenv('APP_BASE_PATH')) ?: default_skeleton_path();
 
-$handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($basePath, $host, $port): AmpResponse {
+/**
+ * Build a fresh application for the request (like `server.php` does with the PHP
+ * built-in web server), so the latest stash (including `beforeServingApplication()`
+ * tweaks) is always applied, then handle it.
+ *
+ * @return array{0: int, 1: array<string, array<int, string|null>|string>, 2: string}
+ */
+$handleLaravelRequest = static function (Request $request, string $host, int $port): array {
+    $app = DuskServer::laravel(host: $host, port: $port);
+
+    $kernel = $app->make(Kernel::class);
+    $response = $kernel->handle($request);
+
+    if ($response instanceof BinaryFileResponse || $response instanceof StreamedResponse) {
+        ob_start();
+        $response->sendContent();
+        $body = (string) ob_get_clean();
+    } else {
+        $body = (string) $response->getContent();
+    }
+
+    $headers = [];
+
+    foreach ($response->headers->allPreserveCaseWithoutCookies() as $name => $values) {
+        $headers[$name] = $values;
+    }
+
+    $headers['set-cookie'] = array_map(static fn ($cookie) => (string) $cookie, $response->headers->getCookies());
+
+    if ($headers['set-cookie'] === []) {
+        unset($headers['set-cookie']);
+    }
+
+    unset($headers['Content-Length'], $headers['Transfer-Encoding']);
+
+    $kernel->terminate($request, $response);
+
+    $app->flush();
+
+    return [$response->getStatusCode(), $headers, $body];
+};
+
+/**
+ * Run the callback in a forked child process and return its result.
+ *
+ * Packages commonly keep registries in static properties (e.g. Nova's tools and
+ * dashboards) which are appended to every time the application boots. With the
+ * PHP built-in web server every request is a fresh process, so the same isolation
+ * is needed here or that state keeps growing for the lifetime of the server. A
+ * fatal error or `exit()` in the child also no longer takes the server down.
+ *
+ * Falls back to running in-process when `pcntl` and `posix` are unavailable
+ * (e.g. on Windows), where nothing after the request body has been buffered
+ * suspends the fiber, so concurrent requests can't swap global state mid-request.
+ *
+ * @param  \Closure():array{0: int, 1: array<string, array<int, string|null>|string>, 2: string}  $callback
+ * @return array{0: int, 1: array<string, array<int, string|null>|string>, 2: string}
+ */
+$runInIsolation = static function (Closure $callback): array {
+    $failure = static fn (string $message): array => [500, ['content-type' => 'text/plain; charset=utf-8'], $message];
+
+    if (! function_exists('pcntl_fork') || ! function_exists('posix_kill')) {
+        return $callback();
+    }
+
+    $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+
+    if ($sockets === false) {
+        return $callback();
+    }
+
+    [$parentSocket, $childSocket] = $sockets;
+
+    $pid = pcntl_fork();
+
+    if ($pid === -1) {
+        fclose($parentSocket);
+        fclose($childSocket);
+
+        return $callback();
+    }
+
+    if ($pid === 0) {
+        fclose($parentSocket);
+
+        $send = static function (array $result) use ($childSocket): void {
+            $payload = serialize($result);
+
+            while ($payload !== '' && ($written = fwrite($childSocket, $payload)) !== false && $written > 0) {
+                $payload = substr($payload, $written);
+            }
+
+            fclose($childSocket);
+        };
+
+        // Only reached when the request ends the process before a response is
+        // sent (e.g. a fatal error or `exit()`), since the child is otherwise
+        // killed below without running shutdown functions.
+        register_shutdown_function(static function () use ($send, $failure): void {
+            $error = error_get_last();
+
+            $send($failure(
+                $error !== null
+                    ? sprintf('%s in %s:%d', $error['message'], $error['file'], $error['line'])
+                    : 'The request terminated the server process before sending a response.'
+            ));
+        });
+
+        try {
+            $result = $callback();
+        } catch (Throwable $exception) {
+            $result = $failure((string) $exception);
+        }
+
+        $send($result);
+
+        // Exit immediately, without running destructors or shutdown functions
+        // inherited from the server process (e.g. the event loop and sockets).
+        posix_kill(posix_getpid(), SIGKILL);
+    }
+
+    fclose($childSocket);
+
+    try {
+        $payload = buffer(new ReadableResourceStream($parentSocket));
+    } finally {
+        pcntl_waitpid($pid, $status);
+    }
+
+    $result = $payload !== '' ? unserialize($payload, ['allowed_classes' => false]) : false;
+
+    return is_array($result)
+        ? $result
+        : $failure('The server process exited without sending a response.');
+};
+
+$handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($basePath, $host, $port, $handleLaravelRequest, $runInIsolation): AmpResponse {
     $uri = $ampRequest->getUri();
     $path = urldecode($uri->getPath());
 
@@ -158,48 +297,17 @@ $handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($bas
         $content,
     );
 
-    // Build a fresh application for every request (like `server.php` does with
-    // the PHP built-in web server), so the latest stash (including
-    // `beforeServingApplication()` tweaks) is always applied and no state
-    // leaks between requests. This must happen after the request body has been
-    // buffered: nothing below suspends the fiber, so concurrent requests can't
-    // swap the global application (e.g. facades) mid-request.
-    $app = DuskServer::laravel(host: $host, port: $port);
-
-    $kernel = $app->make(Kernel::class);
-    $response = $kernel->handle($request);
-
-    if ($response instanceof BinaryFileResponse || $response instanceof StreamedResponse) {
-        ob_start();
-        $response->sendContent();
-        $body = (string) ob_get_clean();
-    } else {
-        $body = (string) $response->getContent();
+    try {
+        [$status, $headers, $body] = $runInIsolation(
+            static fn () => $handleLaravelRequest($request, $host, $port),
+        );
+    } finally {
+        foreach ($temporaryFiles as $temporaryFile) {
+            @unlink($temporaryFile);
+        }
     }
 
-    $headers = [];
-
-    foreach ($response->headers->allPreserveCaseWithoutCookies() as $name => $values) {
-        $headers[$name] = $values;
-    }
-
-    $headers['set-cookie'] = array_map(static fn ($cookie) => (string) $cookie, $response->headers->getCookies());
-
-    if ($headers['set-cookie'] === []) {
-        unset($headers['set-cookie']);
-    }
-
-    unset($headers['Content-Length'], $headers['Transfer-Encoding']);
-
-    $kernel->terminate($request, $response);
-
-    $app->flush();
-
-    foreach ($temporaryFiles as $temporaryFile) {
-        @unlink($temporaryFile);
-    }
-
-    return new AmpResponse(status: $response->getStatusCode(), headers: $headers, body: $body);
+    return new AmpResponse(status: $status, headers: $headers, body: $body);
 });
 
 $logger = new NullLogger;
