@@ -1,6 +1,7 @@
 <?php
 
 use Amp\Http\Server\DefaultErrorHandler;
+use Amp\Http\Server\FormParser\FormParser;
 use Amp\Http\Server\Middleware;
 use Amp\Http\Server\Request as AmpRequest;
 use Amp\Http\Server\RequestHandler;
@@ -10,6 +11,7 @@ use Amp\Http\Server\SocketHttpServer;
 use Amp\Socket\InternetAddress;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Orchestra\Testbench\Dusk\DuskServer;
 use Psr\Log\NullLogger;
 use Symfony\Component\Console\Input\ArgvInput;
@@ -17,6 +19,7 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\Mime\MimeTypes;
 
+use function Amp\Http\Server\FormParser\parseContentBoundary;
 use function Amp\Http\Server\Middleware\stackMiddleware;
 use function Amp\trapSignal;
 use function Orchestra\Sidekick\Filesystem\join_paths;
@@ -66,7 +69,7 @@ $handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($app
 
     $content = $ampRequest->getBody()->buffer();
     $method = strtoupper($ampRequest->getMethod());
-    $contentType = strtolower($ampRequest->getHeader('content-type') ?? '');
+    $contentType = $ampRequest->getHeader('content-type') ?? '';
 
     $server = [
         'SERVER_NAME' => $host,
@@ -94,9 +97,52 @@ $handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($app
     }
 
     $parameters = [];
+    $files = [];
+    $temporaryFiles = [];
 
-    if (str_starts_with($contentType, 'application/x-www-form-urlencoded') && ! in_array($method, ['GET', 'HEAD'])) {
-        parse_str($content, $parameters);
+    if (! in_array($method, ['GET', 'HEAD'])) {
+        $boundary = parseContentBoundary($contentType);
+
+        if ($boundary === '') {
+            parse_str($content, $parameters);
+        } elseif ($boundary !== null) {
+            // Emulate PHP's `$_POST` and `$_FILES` population for `multipart/form-data` requests.
+            $form = (new FormParser)->parseMultipartBody($content, $boundary);
+
+            $query = [];
+
+            foreach ($form->getValues() as $name => $values) {
+                foreach ($values as $value) {
+                    $query[] = rawurlencode($name).'='.rawurlencode($value);
+                }
+            }
+
+            parse_str(implode('&', $query), $parameters);
+
+            $query = [];
+            $uploads = [];
+
+            foreach ($form->getFiles() as $name => $bufferedFiles) {
+                foreach ($bufferedFiles as $bufferedFile) {
+                    if ($bufferedFile->getName() === '' && $bufferedFile->isEmpty()) {
+                        continue;
+                    }
+
+                    $temporaryFiles[] = $path = (string) tempnam(sys_get_temp_dir(), 'testbench-dusk-');
+                    file_put_contents($path, $bufferedFile->getContents());
+
+                    $placeholder = sprintf('__testbench_dusk_file_%d__', count($uploads));
+                    $uploads[$placeholder] = new UploadedFile($path, $bufferedFile->getName(), $bufferedFile->getMimeType(), UPLOAD_ERR_OK, true);
+                    $query[] = rawurlencode($name).'='.$placeholder;
+                }
+            }
+
+            parse_str(implode('&', $query), $files);
+
+            array_walk_recursive($files, static function (&$value) use ($uploads) {
+                $value = $uploads[$value] ?? null;
+            });
+        }
     }
 
     $request = Request::create(
@@ -104,7 +150,7 @@ $handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($app
         $method,
         $parameters,
         $cookies,
-        [],
+        $files,
         $server,
         $content,
     );
@@ -135,6 +181,10 @@ $handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($app
     unset($headers['Content-Length'], $headers['Transfer-Encoding']);
 
     $kernel->terminate($request, $response);
+
+    foreach ($temporaryFiles as $temporaryFile) {
+        @unlink($temporaryFile);
+    }
 
     return new AmpResponse(status: $response->getStatusCode(), headers: $headers, body: $body);
 });
