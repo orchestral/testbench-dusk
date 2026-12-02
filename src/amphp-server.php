@@ -23,6 +23,7 @@ use function Amp\Http\Server\FormParser\parseContentBoundary;
 use function Amp\Http\Server\Middleware\stackMiddleware;
 use function Amp\trapSignal;
 use function Orchestra\Sidekick\Filesystem\join_paths;
+use function Orchestra\Testbench\Dusk\default_skeleton_path;
 
 // Long running server based on `amphp/http-server`. Similar to `server.php`,
 // the application is reconstructed on every request based on the calling
@@ -39,9 +40,11 @@ $input = new ArgvInput;
 $host = $input->hasParameterOption('--host') ? $input->getParameterOption('--host') : '127.0.0.1';
 $port = $input->hasParameterOption('--port') ? (int) $input->getParameterOption('--port') : 8001;
 
-$app = DuskServer::laravel(host: $host, port: $port);
+// The base path is provided by `DuskServer`, so static files can be served
+// without building the application.
+$basePath = ($_SERVER['APP_BASE_PATH'] ?? getenv('APP_BASE_PATH')) ?: default_skeleton_path();
 
-$handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($app, $host, $port): AmpResponse {
+$handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($basePath, $host, $port): AmpResponse {
     $uri = $ampRequest->getUri();
     $path = urldecode($uri->getPath());
 
@@ -55,7 +58,7 @@ $handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($app
     ));
 
     $file = $segments !== [] && ! in_array('..', $segments, true) && ! str_contains($path, "\0")
-        ? join_paths($app->basePath(), 'public', ...$segments)
+        ? join_paths($basePath, 'public', ...$segments)
         : false;
 
     if ($file !== false && is_file($file) && pathinfo($file, PATHINFO_EXTENSION) !== 'php') {
@@ -155,6 +158,14 @@ $handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($app
         $content,
     );
 
+    // Build a fresh application for every request (like `server.php` does with
+    // the PHP built-in web server), so the latest stash (including
+    // `beforeServingApplication()` tweaks) is always applied and no state
+    // leaks between requests. This must happen after the request body has been
+    // buffered: nothing below suspends the fiber, so concurrent requests can't
+    // swap the global application (e.g. facades) mid-request.
+    $app = DuskServer::laravel(host: $host, port: $port);
+
     $kernel = $app->make(Kernel::class);
     $response = $kernel->handle($request);
 
@@ -181,6 +192,8 @@ $handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($app
     unset($headers['Content-Length'], $headers['Transfer-Encoding']);
 
     $kernel->terminate($request, $response);
+
+    $app->flush();
 
     foreach ($temporaryFiles as $temporaryFile) {
         @unlink($temporaryFile);
