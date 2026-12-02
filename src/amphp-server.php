@@ -43,10 +43,19 @@ $handler = new ClosureRequestHandler(function (AmpRequest $ampRequest) use ($app
     $path = urldecode($uri->getPath());
 
     // Emulation of mod_rewrite, serve existing files from the public path.
-    $publicPath = realpath(join_paths($app->basePath(), 'public'));
-    $file = $publicPath !== false ? realpath(join_paths($publicPath, $path)) : false;
+    // The path is checked segment by segment instead of using `realpath()`,
+    // so symlinked directories (e.g. `public/vendor/{package}` created by
+    // `package:sync-skeleton`) are served while traversal is still rejected.
+    $segments = array_values(array_filter(
+        explode('/', str_replace('\\', '/', $path)),
+        static fn (string $segment) => $segment !== '' && $segment !== '.',
+    ));
 
-    if ($path !== '/' && $file !== false && is_file($file) && str_starts_with($file, $publicPath.DIRECTORY_SEPARATOR) && pathinfo($file, PATHINFO_EXTENSION) !== 'php') {
+    $file = $segments !== [] && ! in_array('..', $segments, true) && ! str_contains($path, "\0")
+        ? join_paths($app->basePath(), 'public', ...$segments)
+        : false;
+
+    if ($file !== false && is_file($file) && pathinfo($file, PATHINFO_EXTENSION) !== 'php') {
         return new AmpResponse(
             headers: [
                 'content-type' => (new MimeTypes)->getMimeTypes(pathinfo($file, PATHINFO_EXTENSION))[0] ?? 'application/octet-stream',
