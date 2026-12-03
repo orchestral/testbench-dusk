@@ -189,8 +189,14 @@ class DuskServer extends RemoteWebServer
     protected function prepareCommand(): array
     {
         if (Options::$usesAmphpServer) {
+            // OPcache is disabled for the CLI by default (unlike the PHP built-in web
+            // server). Each request is handled in a process forked from the server,
+            // which shares OPcache's memory, so enable it to avoid recompiling the
+            // application's code on every request.
             return [
                 php_binary(),
+                '-d',
+                'opcache.enable_cli=1',
                 join_paths(__DIR__, 'amphp-server.php'),
                 \sprintf('--host=%s', $this->host),
                 \sprintf('--port=%d', $this->port),
