@@ -14,6 +14,14 @@ $uri = urldecode(
     (string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH)
 );
 
+// Emulation of mod_rewrite: let the PHP built-in web server serve existing files
+// from the document root (the application's public path, set via `-t`) before
+// loading Composer or building the application, as both are only needed for
+// requests handled by Laravel.
+if ($uri !== '/' && file_exists($_SERVER['DOCUMENT_ROOT'].$uri)) {
+    return false;
+}
+
 // =========================================================================================
 // Laravel routes through public/index.php but we need to build the application differently.
 // =========================================================================================
