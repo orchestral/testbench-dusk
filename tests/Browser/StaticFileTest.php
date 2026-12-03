@@ -32,7 +32,7 @@ class StaticFileTest extends TestCase
         $router->get('hello', ['uses' => static fn () => 'hello world']);
     }
 
-    #[Test]
+    /** @test */
     public function it_serves_existing_files_from_the_public_path()
     {
         $this->browse(static fn (Browser $browser) => $browser
@@ -42,7 +42,7 @@ class StaticFileTest extends TestCase
         );
     }
 
-    #[Test]
+    /** @test */
     public function it_routes_other_requests_to_laravel()
     {
         $this->browse(static fn (Browser $browser) => $browser
