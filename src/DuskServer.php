@@ -29,6 +29,13 @@ class DuskServer
     protected $usesProcessGroup = false;
 
     /**
+     * The process group ID of the running server and its workers, if any.
+     *
+     * @var int|null
+     */
+    protected ?int $processGroup = null;
+
+    /**
      * Array of file pointers.
      *
      * @var array
@@ -153,7 +160,11 @@ class DuskServer
             return;
         }
 
-        $processGroup = $this->usesProcessGroup ? $this->process->getPid() : null;
+        // The process group is captured at start, since the process no longer reports its PID once
+        // the server has exited, even if its workers are still running. It is cleared once used,
+        // so a later stop (such as the shutdown handler) never signals a reused process group.
+        $processGroup = $this->processGroup;
+        $this->processGroup = null;
 
         // Signals sent to the server process are not forwarded to its workers. On SIGTERM the
         // workers are orphaned and keep the port bound, while on SIGINT the server waits on
@@ -166,7 +177,35 @@ class DuskServer
 
         if (! \is_null($processGroup)) {
             @posix_kill(-$processGroup, SIGKILL);
+
+            $this->waitUntilServerWorkersStopped();
         }
+    }
+
+    /**
+     * Wait until the PHP CLI server workers have released the port.
+     *
+     * Signals are delivered asynchronously and the workers are not children of this
+     * process, so they cannot be waited on. Until every worker has exited, the port
+     * remains bound and the next server started on it would be refused.
+     *
+     * @return void
+     */
+    protected function waitUntilServerWorkersStopped(): void
+    {
+        $deadline = hrtime(true) + 5_000_000_000;
+
+        do {
+            $socket = @fsockopen($this->host, $this->port, $errorNumber, $errorString, 0.1);
+
+            if ($socket === false) {
+                return;
+            }
+
+            fclose($socket);
+
+            usleep(10_000);
+        } while (hrtime(true) < $deadline);
     }
 
     /**
@@ -233,6 +272,8 @@ class DuskServer
         $this->process->disableOutput();
 
         $this->process->start();
+
+        $this->processGroup = $this->usesProcessGroup ? $this->process->getPid() : null;
     }
 
     /**
