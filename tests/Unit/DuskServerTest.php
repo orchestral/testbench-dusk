@@ -5,6 +5,8 @@ namespace Orchestra\Testbench\Dusk\Tests\Unit;
 use Orchestra\Testbench\Dusk\DuskServer;
 use Orchestra\Testbench\Dusk\Exceptions\UnableToStartServer;
 use Orchestra\Testbench\Dusk\Tests\Concerns\InteractsWithServer;
+use PHPUnit\Framework\Attributes\RequiresOperatingSystem;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 
@@ -87,6 +89,53 @@ class DuskServerTest extends TestCase
             $server->stop();
             $this->waitForServerToStop();
         }
+    }
+
+    #[Test]
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    #[RequiresOperatingSystem('Linux|Darwin')]
+    public function it_stops_php_cli_server_workers_along_with_the_server()
+    {
+        $_SERVER['PHP_CLI_SERVER_WORKERS'] = '3';
+
+        $server = new DuskServer;
+
+        try {
+            $server->start();
+            $this->waitForServerToStart();
+
+            $processGroup = $server->getProcess()->getPid();
+
+            $this->assertSame($processGroup, posix_getpgid($processGroup), 'Server must lead its own process group');
+            $this->assertCount(4, $this->processesInGroup($processGroup), 'Expected the server and its 3 workers');
+
+            $server->stop();
+            $this->waitForServerToStop();
+
+            $this->assertSame([], $this->processesInGroup($processGroup), 'Workers were left running after the server stopped');
+        } finally {
+            unset($_SERVER['PHP_CLI_SERVER_WORKERS']);
+
+            $server->stop();
+        }
+    }
+
+    /**
+     * Get the PIDs of running processes in the given process group.
+     *
+     * @return array<int, int>
+     */
+    protected function processesInGroup(int $processGroup): array
+    {
+        exec('ps -A -o pid= -o pgid= -o stat=', $lines);
+
+        return collect($lines)
+            ->map(static fn ($line) => preg_split('/\s+/', trim($line)))
+            ->filter(static fn ($columns) => (int) $columns[1] === $processGroup && ! str_starts_with($columns[2], 'Z'))
+            ->map(static fn ($columns) => (int) $columns[0])
+            ->values()
+            ->all();
     }
 
     #[Test]
