@@ -5,7 +5,6 @@ namespace Orchestra\Testbench\Dusk\Tests\Browser;
 use Illuminate\Filesystem\Filesystem;
 use Laravel\Dusk\Browser;
 use Orchestra\Testbench\Dusk\TestCase;
-use PHPUnit\Framework\Attributes\Test;
 
 class StaticFileTest extends TestCase
 {
