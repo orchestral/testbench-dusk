@@ -22,6 +22,13 @@ class DuskServer
     protected $process;
 
     /**
+     * Determine if the server process runs as the leader of its own process group.
+     *
+     * @var bool
+     */
+    protected $usesProcessGroup = false;
+
+    /**
      * Array of file pointers.
      *
      * @var array
@@ -166,7 +173,20 @@ class DuskServer
             return;
         }
 
+        $processGroup = $this->usesProcessGroup ? $this->process->getPid() : null;
+
+        // Signals sent to the server process are not forwarded to its workers. On SIGTERM the
+        // workers are orphaned and keep the port bound, while on SIGINT the server waits on
+        // its workers forever. So the whole process group is signaled, workers included.
+        if (! \is_null($processGroup)) {
+            @posix_kill(-$processGroup, SIGTERM);
+        }
+
         $this->process->stop();
+
+        if (! \is_null($processGroup)) {
+            @posix_kill(-$processGroup, SIGKILL);
+        }
     }
 
     /**
@@ -214,6 +234,8 @@ class DuskServer
     protected function startServer(): void
     {
         $this->guardServerStarting();
+
+        $this->usesProcessGroup = $this->runsInProcessGroup();
 
         $this->process = new Process(
             command: $this->prepareCommand(),
@@ -266,7 +288,7 @@ class DuskServer
      */
     protected function prepareCommand(): array
     {
-        return [
+        $command = [
             php_binary(),
             '-S',
             \sprintf('%s:%s', $this->host, $this->port),
@@ -274,6 +296,57 @@ class DuskServer
             '-t',
             join_paths($this->basePath(), 'public'),
         ];
+
+        if (! $this->runsInProcessGroup()) {
+            return $command;
+        }
+
+        // The server is started as the leader of its own process group so it and its workers
+        // can be signaled at once. The wrapper replaces itself with the server, so the PID
+        // reported by the process is both the server's PID and its process group's ID.
+        return [
+            php_binary(),
+            '-r',
+            'posix_setpgid(0, 0); pcntl_exec($argv[1], array_slice($argv, 2)); exit(1);',
+            '--',
+            ...$command,
+        ];
+    }
+
+    /**
+     * Get the number of PHP CLI server workers, if configured.
+     *
+     * @return int|null
+     */
+    protected function serverWorkers(): ?int
+    {
+        $workers = $_SERVER['PHP_CLI_SERVER_WORKERS'] ?? $_ENV['PHP_CLI_SERVER_WORKERS'] ?? getenv('PHP_CLI_SERVER_WORKERS');
+
+        $workers = filter_var($workers, FILTER_VALIDATE_INT);
+
+        return \is_int($workers) && $workers > 1 ? $workers : null;
+    }
+
+    /**
+     * Determine if the PHP CLI server workers can be stopped along with the server process.
+     *
+     * @return bool
+     */
+    protected function canManageServerWorkers(): bool
+    {
+        return ! windows_os()
+            && \extension_loaded('pcntl')
+            && \extension_loaded('posix');
+    }
+
+    /**
+     * Determine if the server process should run in its own process group.
+     *
+     * @return bool
+     */
+    protected function runsInProcessGroup(): bool
+    {
+        return ! \is_null($this->serverWorkers()) && $this->canManageServerWorkers();
     }
 
     /**

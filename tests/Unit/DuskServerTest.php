@@ -86,6 +86,56 @@ class DuskServerTest extends TestCase
         }
     }
 
+    /**
+     * @test
+     *
+     * @requires extension pcntl
+     * @requires extension posix
+     * @requires OS Linux|Darwin
+     */
+    public function it_stops_php_cli_server_workers_along_with_the_server()
+    {
+        $_SERVER['PHP_CLI_SERVER_WORKERS'] = '3';
+
+        $server = new DuskServer;
+
+        try {
+            $server->start();
+            $this->waitForServerToStart();
+
+            $processGroup = $server->getProcess()->getPid();
+
+            $this->assertSame($processGroup, posix_getpgid($processGroup), 'Server must lead its own process group');
+            $this->assertCount(4, $this->processesInGroup($processGroup), 'Expected the server and its 3 workers');
+
+            $server->stop();
+            $this->waitForServerToStop();
+
+            $this->assertSame([], $this->processesInGroup($processGroup), 'Workers were left running after the server stopped');
+        } finally {
+            unset($_SERVER['PHP_CLI_SERVER_WORKERS']);
+
+            $server->stop();
+        }
+    }
+
+    /**
+     * Get the PIDs of running processes in the given process group.
+     *
+     * @return array<int, int>
+     */
+    protected function processesInGroup(int $processGroup): array
+    {
+        exec('ps -A -o pid= -o pgid= -o stat=', $lines);
+
+        return collect($lines)
+            ->map(static fn ($line) => preg_split('/\s+/', trim($line)))
+            ->filter(static fn ($columns) => (int) $columns[1] === $processGroup && ! str_starts_with($columns[2], 'Z'))
+            ->map(static fn ($columns) => (int) $columns[0])
+            ->values()
+            ->all();
+    }
+
     /** @test */
     public function an_early_exit_does_not_leave_an_orphan_server()
     {
