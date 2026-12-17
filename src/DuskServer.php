@@ -129,7 +129,9 @@ class DuskServer extends RemoteWebServer
         if (! \is_null($processGroup)) {
             @posix_kill(-$processGroup, SIGKILL);
 
-            $this->waitUntilServerWorkersStopped();
+            // Signals are delivered asynchronously and the workers are not children of this process,
+            // so they cannot be waited on. Until they have exited, the port remains bound.
+            $this->waitUntilWebserverIsStopped();
         }
     }
 
@@ -149,32 +151,6 @@ class DuskServer extends RemoteWebServer
             // Captured even when the server fails to become ready, so stop() can still reach its workers.
             $this->processGroup = $this->usesProcessGroup ? $this->process?->getPid() : null;
         }
-    }
-
-    /**
-     * Wait until the PHP CLI server workers have released the port.
-     *
-     * Signals are delivered asynchronously and the workers are not children of this
-     * process, so they cannot be waited on. Until every worker has exited, the port
-     * remains bound and the next server started on it would be refused.
-     *
-     * @return void
-     */
-    protected function waitUntilServerWorkersStopped(): void
-    {
-        $deadline = hrtime(true) + 5_000_000_000;
-
-        do {
-            $socket = @fsockopen($this->host, $this->port, $errorNumber, $errorString, 0.1);
-
-            if ($socket === false) {
-                return;
-            }
-
-            fclose($socket);
-
-            usleep(10_000);
-        } while (hrtime(true) < $deadline);
     }
 
     /**
