@@ -6,6 +6,7 @@ use Closure;
 use Laravel\SerializableClosure\SerializableClosure;
 use Orchestra\Testbench\Dusk\DuskServer;
 use Orchestra\Testbench\Dusk\Options;
+use Orchestra\Testbench\Dusk\Testing\DuskServerInspector;
 use ReflectionClass;
 
 use function Orchestra\Sidekick\after_resolving;
@@ -39,8 +40,10 @@ trait CanServeSite
         }
 
         $server = new DuskServer($host, $port);
+
         $server->setLaravel(basePath: static::applicationBasePath(), baseUrl: static::applicationBaseUrl());
         $server->stash(['class' => static::servingTestClass()]);
+
         $server->start();
 
         static::$server = $server;
@@ -94,7 +97,7 @@ trait CanServeSite
     public static function stopServing(): void
     {
         if (isset(static::$server)) {
-            static::$server->stop();
+            (new DuskServerInspector(static::$server))->stop();
         }
     }
 

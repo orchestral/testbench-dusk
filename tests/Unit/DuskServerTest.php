@@ -4,7 +4,7 @@ namespace Orchestra\Testbench\Dusk\Tests\Unit;
 
 use Orchestra\Testbench\Dusk\DuskServer;
 use Orchestra\Testbench\Dusk\Exceptions\UnableToStartServer;
-use Orchestra\Testbench\Dusk\Tests\Concerns\InteractsWithServer;
+use Orchestra\Testbench\Dusk\Testing\DuskServerInspector;
 use PHPUnit\Framework\Attributes\RequiresOperatingSystem;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\Test;
@@ -14,8 +14,6 @@ use function Orchestra\Testbench\bail;
 
 class DuskServerTest extends TestCase
 {
-    use InteractsWithServer;
-
     #[Test]
     public function it_provides_the_laravel_public_directory()
     {
@@ -40,19 +38,17 @@ class DuskServerTest extends TestCase
     #[Test]
     public function it_fails_when_there_is_a_server_on_the_host_and_port_already()
     {
+        $a = new DuskServerInspector(new DuskServer);
+        $b = new DuskServerInspector(new DuskServer);
+
+        $a->start();
+
         try {
-            $a = new DuskServer;
-            $b = new DuskServer;
-
-            $a->start();
-            $this->waitForServerToStart();
-
             $b->start();
         } catch (UnableToStartServer $e) {
             $a->stop();
 
-            $this->waitForServerToStop();
-            $this->assertTrue(true, 'New server was not created with the same host and port');
+            $this->assertStringContainsString('A server is already running', $e->getMessage());
 
             return;
         }
@@ -60,21 +56,17 @@ class DuskServerTest extends TestCase
         $a->stop();
         $b->stop();
 
-        $this->waitForServerToStop();
-
         $this->fail('A server existed but we tried to set a new one up anyway');
     }
 
     #[Test]
     public function it_disables_process_output_so_the_server_pipe_cannot_fill()
     {
-        $server = new DuskServer;
-
-        $server->start();
-        $this->waitForServerToStart();
+        $inspector = new DuskServerInspector(new DuskServer);
+        $inspector->start();
 
         try {
-            $process = $server->getProcess();
+            $process = $inspector->server->getProcess();
 
             $this->assertNotNull($process);
             $this->assertTrue(
@@ -83,11 +75,10 @@ class DuskServerTest extends TestCase
             );
 
             // clearOutput must remain safe when output is disabled (called from tearDown).
-            $server->clearOutput();
-            $this->assertTrue($this->isServerUp());
+            $inspector->server->clearOutput();
+            $this->assertTrue($inspector->isRunning());
         } finally {
-            $server->stop();
-            $this->waitForServerToStop();
+            $inspector->stop();
         }
     }
 
@@ -99,19 +90,17 @@ class DuskServerTest extends TestCase
     {
         $_SERVER['PHP_CLI_SERVER_WORKERS'] = '3';
 
-        $server = new DuskServer;
+        $inspector = new DuskServerInspector($server = new DuskServer);
 
         try {
-            $server->start();
-            $this->waitForServerToStart();
+            $inspector->start();
 
             $processGroup = $server->getProcess()->getPid();
 
             $this->assertSame($processGroup, posix_getpgid($processGroup), 'Server must lead its own process group');
             $this->assertCount(4, $this->processesInGroup($processGroup), 'Expected the server and its 3 workers');
 
-            $server->stop();
-            $this->waitForServerToStop();
+            $inspector->stop();
 
             $this->assertSame([], $this->processesInGroup($processGroup), 'Workers were left running after the server stopped');
         } finally {
@@ -150,18 +139,24 @@ class DuskServerTest extends TestCase
                 // We have everything from the script so far available
                 // So create a server and exit (to simluate a dd() or similar in a test)
                 // Once complete, the parent can check for the orpahn server.
-                (new DuskServer)->start();
-                $this->waitForServerToStart();
+                (new DuskServerInspector($server = new DuskServer))->start();
                 bail($this);
                 break;
             default:
                 // @parent
                 pcntl_waitpid($pid, $status);
+                $server = new DuskServer;
+                $inspector = new DuskServerInspector($server);
+                $started = false;
+
                 try {
-                    (new DuskServer)->start();
+                    $inspector->start();
+                    $started = true;
                     $this->assertTrue(true, 'We did not end up with an orphan server');
                 } catch (UnableToStartServer $e) {
                     $this->fail('There was an orphan server. You\'ll need to remove it manually.');
+                } finally {
+                    $inspector->stop();
                 }
                 break;
         }
