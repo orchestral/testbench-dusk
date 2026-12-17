@@ -96,7 +96,8 @@ class DuskServerTest extends TestCase
             $processGroup = $server->getProcess()->getPid();
 
             $this->assertSame($processGroup, posix_getpgid($processGroup), 'Server must lead its own process group');
-            $this->assertCount(4, $this->processesInGroup($processGroup), 'Expected the server and its 3 workers');
+            // The server accepts connections as soon as it listens, which can be before every worker has forked.
+            $this->assertCount(4, $this->waitForProcessesInGroup($processGroup, 4), 'Expected the server and its 3 workers');
 
             $inspector->stop();
 
@@ -106,6 +107,28 @@ class DuskServerTest extends TestCase
 
             $server->stop();
         }
+    }
+
+    /**
+     * Wait until the given process group has the expected number of running processes.
+     *
+     * @return array<int, int>
+     */
+    protected function waitForProcessesInGroup(int $processGroup, int $expected): array
+    {
+        $deadline = hrtime(true) + 5_000_000_000;
+
+        do {
+            $processes = $this->processesInGroup($processGroup);
+
+            if (\count($processes) >= $expected) {
+                return $processes;
+            }
+
+            usleep(50_000);
+        } while (hrtime(true) < $deadline);
+
+        return $processes;
     }
 
     /**
