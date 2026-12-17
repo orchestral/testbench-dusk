@@ -45,7 +45,6 @@
         "orchestra/dusk-updater": "^3.0.2",
         "orchestra/sidekick": "~1.1.25|~1.2.22",
         "orchestra/testbench": "^9.20.1",
-        "orchestra/testbench-core": "^9.23.0",
         "php-webdriver/webdriver": "^1.15.1",
         "symfony/polyfill-php83": "^1.33"
     },
@@ -57,13 +56,7 @@
     },
     "config": {
         "audit": {
-            "block-insecure": false,
-            "ignore": [
-                "PKSA-m5cs-t1y6-qpcs",
-                "PKSA-3r5d-mb8f-1qw9",
-                "PKSA-mdq4-51ck-6kdq",
-                "PKSA-8qx3-n5y5-vvnd"
-            ]
+            "block-insecure": false
         },
         "preferred-install": {
             "orchestra/testbench-core": "source",
