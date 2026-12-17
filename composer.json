@@ -44,7 +44,7 @@
         "orchestra/dusk-updater": "^2.7.1",
         "orchestra/sidekick": "~1.1.25|~1.2.22",
         "orchestra/testbench": "^7.58.0",
-        "orchestra/testbench-core": "^7.65.0",
+        "orchestra/testbench-core": "^7.65.1",
         "php-webdriver/webdriver": "^1.9",
         "symfony/polyfill-php83": "^1.32"
     },
