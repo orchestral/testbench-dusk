@@ -2,31 +2,25 @@
 
 namespace Orchestra\Testbench\Dusk;
 
-use Orchestra\Testbench\Dusk\Exceptions\UnableToStartServer;
+use Orchestra\Testbench\Foundation\Process\RemoteWebServer;
 use Symfony\Component\Process\Process;
 
 use function Orchestra\Sidekick\Filesystem\join_paths;
 use function Orchestra\Sidekick\php_binary;
 use function Orchestra\Testbench\defined_environment_variables;
+use function Orchestra\Testbench\package_path;
 
 /**
  * @internal
  */
-class DuskServer
+class DuskServer extends RemoteWebServer
 {
-    /**
-     * Process pointer reference.
-     *
-     * @var \Symfony\Component\Process\Process|null
-     */
-    protected ?Process $process = null;
-
     /**
      * Determine if the server process runs as the leader of its own process group.
      *
      * @var bool
      */
-    protected $usesProcessGroup = false;
+    protected bool $usesProcessGroup = false;
 
     /**
      * The process group ID of the running server and its workers, if any.
@@ -34,13 +28,6 @@ class DuskServer
      * @var int|null
      */
     protected ?int $processGroup = null;
-
-    /**
-     * Array of file pointers.
-     *
-     * @var array
-     */
-    protected $pipes;
 
     /**
      * Laravel working path.
@@ -62,19 +49,6 @@ class DuskServer
      * @var array<int, string>
      */
     protected array $localIpv6Hosts = ['::0', '[::0]'];
-
-    /**
-     * Construct a new server.
-     *
-     * @param  string  $host
-     * @param  int  $port
-     * @param  int  $timeout
-     */
-    public function __construct(
-        protected readonly string $host = '127.0.0.1',
-        protected readonly int $port = 8001,
-        protected readonly int $timeout = 6000
-    ) {}
 
     /**
      * Set Laravel working path.
@@ -128,33 +102,12 @@ class DuskServer
     }
 
     /**
-     * Start a php server in a separate process.
-     *
-     * @return void
-     *
-     * @throws \Orchestra\Testbench\Dusk\Exceptions\UnableToStartServer
+     * {@inheritDoc}
      */
-    public function start(): void
-    {
-        $this->stop();
-        $this->startServer();
-
-        // We register the below, so if php is exited early, the child
-        // process for the server is closed down, rather than left
-        // hanging around for the user to close themselves.
-        register_shutdown_function(function () {
-            $this->stop();
-        });
-    }
-
-    /**
-     * Stop the php server.
-     *
-     * @return void
-     */
+    #[\Override]
     public function stop(): void
     {
-        if (! isset($this->process)) {
+        if (\is_null($this->process)) {
             return;
         }
 
@@ -176,34 +129,28 @@ class DuskServer
         if (! \is_null($processGroup)) {
             @posix_kill(-$processGroup, SIGKILL);
 
-            $this->waitUntilServerWorkersStopped();
+            // Signals are delivered asynchronously and the workers are not children of this process,
+            // so they cannot be waited on. Until they have exited, the port remains bound.
+            $this->waitUntilWebserverIsStopped();
         }
     }
 
     /**
-     * Wait until the PHP CLI server workers have released the port.
+     * {@inheritDoc}
      *
-     * Signals are delivered asynchronously and the workers are not children of this
-     * process, so they cannot be waited on. Until every worker has exited, the port
-     * remains bound and the next server started on it would be refused.
-     *
-     * @return void
+     * @throws \Orchestra\Testbench\Dusk\Exceptions\UnableToStartServer
      */
-    protected function waitUntilServerWorkersStopped(): void
+    #[\Override]
+    protected function startServer(): void
     {
-        $deadline = hrtime(true) + 5_000_000_000;
+        $this->usesProcessGroup = $this->runsInProcessGroup();
 
-        do {
-            $socket = @fsockopen($this->host, $this->port, $errorNumber, $errorString, 0.1);
-
-            if ($socket === false) {
-                return;
-            }
-
-            fclose($socket);
-
-            usleep(10_000);
-        } while (hrtime(true) < $deadline);
+        try {
+            parent::startServer();
+        } finally {
+            // Captured even when the server fails to become ready, so stop() can still reach its workers.
+            $this->processGroup = $this->usesProcessGroup ? $this->process?->getPid() : null;
+        }
     }
 
     /**
@@ -219,85 +166,34 @@ class DuskServer
     }
 
     /**
-     * Clear the php server output.
+     * {@inheritDoc}
      *
-     * No-op when output was disabled at start (the default), since
-     * Symfony Process redirects those streams to /dev/null.
-     *
-     * @return void
-     */
-    public function clearOutput(): void
-    {
-        if (! isset($this->process) || $this->process->isOutputDisabled()) {
-            return;
-        }
-
-        $this->process->clearOutput();
-        $this->process->clearErrorOutput();
-    }
-
-    /**
      * Start the server. Execute the command and open a
      * pointer to it. Output is discarded: the built-in PHP
      * server logs every request to stderr, and if that pipe
      * is never drained it fills and blocks the server.
      *
-     * @return void
-     *
-     * @throws \Orchestra\Testbench\Dusk\Exceptions\UnableToStartServer
-     *
      * @see https://github.com/orchestral/testbench-dusk/issues/123
      */
-    protected function startServer(): void
+    protected function createWebServerProcess(): Process
     {
-        $this->guardServerStarting();
-
-        $this->usesProcessGroup = $this->runsInProcessGroup();
-
-        $this->process = new Process(
+        $process = new Process(
             command: $this->prepareCommand(),
             cwd: join_paths($this->basePath(), 'public'),
             env: array_merge(defined_environment_variables(), [
                 'APP_BASE_PATH' => $this->basePath(),
                 'APP_URL' => $this->baseUrl(),
                 'APP_ENV' => 'testing',
+                'TESTBENCH_WORKING_PATH' => package_path(),
             ]),
             timeout: $this->timeout
         );
 
         // Discard stdout/stderr so the OS pipe cannot fill and hang php -S
         // mid-suite when request log volume exceeds the pipe buffer.
-        $this->process->disableOutput();
+        $process->disableOutput();
 
-        $this->process->start();
-
-        $this->processGroup = $this->usesProcessGroup ? $this->process->getPid() : null;
-    }
-
-    /**
-     * Verify that there isn't an existing server on the host and port
-     * that we want to use.  Sometimes a server can be left oped when
-     * PHP drops out, or the user may have another service running.
-     *
-     * @return void
-     *
-     * @throws \Orchestra\Testbench\Dusk\Exceptions\UnableToStartServer
-     */
-    protected function guardServerStarting(): void
-    {
-        /** @var resource|null $socket */
-        $socket = rescue(function () {
-            $errorNumber = 0;
-            $errorString = '';
-            $timeout = 1;
-
-            return @fsockopen($this->host, $this->port, $errorNumber, $errorString, $timeout);
-        }, null, false);
-
-        if ($socket) {
-            fclose($socket);
-            throw new UnableToStartServer(\sprintf('%s:%d', $this->host, $this->port));
-        }
+        return $process;
     }
 
     /**
@@ -389,12 +285,15 @@ class DuskServer
     }
 
     /**
-     * Get the current process.
+     * {@inheritDoc}
      *
-     * @return \Symfony\Component\Process\Process|null
+     * @return never
+     *
+     * @throws \Orchestra\Testbench\Dusk\Exceptions\UnableToStartServer
      */
-    public function getProcess(): ?Process
+    #[\Override]
+    protected function throwUnableToStartWebServer(): void
     {
-        return $this->process;
+        throw new Exceptions\UnableToStartServer(\sprintf('%s:%d', $this->host, $this->port));
     }
 }
