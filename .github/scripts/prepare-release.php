@@ -182,7 +182,7 @@ $sections = $lines === [] ? [] : ['Changes' => array_values($lines)];
 
 // 3. Merged PRs since the last release, oldest first, that change shipped code.
 $ignored = exportIgnored($directory);
-$log = run(sprintf("git -C %s log --reverse --no-merges --format=%%s %s", escapeshellarg($directory), escapeshellarg("{$previousTag}..HEAD")));
+$log = run(sprintf('git -C %s log --reverse --no-merges --format=%%s %s', escapeshellarg($directory), escapeshellarg("{$previousTag}..HEAD")));
 $seen = [];
 
 foreach (preg_split('/\R/', $log) ?: [] as $subject) {
