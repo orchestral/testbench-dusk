@@ -5,6 +5,7 @@ namespace Orchestra\Testbench\Dusk\Tests\Browser;
 use Laravel\Dusk\Browser;
 use Orchestra\Testbench\Dusk\Attributes\BeforeServing;
 use Orchestra\Testbench\Dusk\TestCase;
+use PHPUnit\Framework\Attributes\Test;
 
 class AttributeBeforeServingTest extends TestCase
 {
@@ -19,7 +20,7 @@ class AttributeBeforeServingTest extends TestCase
         $router->get('config', ['uses' => static fn () => config('new_config_item')]);
     }
 
-    /** @test */
+    #[Test]
     #[BeforeServing('defineCustomConfiguration')]
     public function can_tweak_the_application_within_a_test()
     {
@@ -31,7 +32,7 @@ class AttributeBeforeServingTest extends TestCase
         );
     }
 
-    /** @test */
+    #[Test]
     public function application_tweak_doesnt_persist_between_test()
     {
         $this->assertNull($this->app['config']->get('new_config_item'));
