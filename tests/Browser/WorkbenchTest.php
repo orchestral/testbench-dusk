@@ -7,13 +7,14 @@ use Orchestra\Testbench\Attributes\WithConfig;
 use Orchestra\Testbench\Concerns\WithWorkbench;
 use Orchestra\Testbench\Dusk\TestCase;
 use Orchestra\Workbench\Http\Middleware\CatchDefaultRoute;
+use PHPUnit\Framework\Attributes\Test;
 
 #[WithConfig('app.key', 'AckfSECXIvnK5r28GVIWUAxmbBSjTsmF')]
 class WorkbenchTest extends TestCase
 {
     use WithWorkbench;
 
-    /** @test */
+    #[Test]
     public function it_can_browse_the_default_page()
     {
         $this->beforeServingApplication(static function ($app) {
@@ -26,7 +27,7 @@ class WorkbenchTest extends TestCase
         );
     }
 
-    /** @test */
+    #[Test]
     public function it_can_browse_the_welcome_page()
     {
         $this->browse(static fn ($browser) => $browser
@@ -35,7 +36,7 @@ class WorkbenchTest extends TestCase
         );
     }
 
-    /** @test */
+    #[Test]
     public function it_can_browse_routes_from_discovers_routes()
     {
         $this->browse(static fn ($browser) => $browser
