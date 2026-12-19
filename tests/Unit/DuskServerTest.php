@@ -5,11 +5,15 @@ namespace Orchestra\Testbench\Dusk\Tests\Unit;
 use Orchestra\Testbench\Dusk\DuskServer;
 use Orchestra\Testbench\Dusk\Exceptions\UnableToStartServer;
 use Orchestra\Testbench\Dusk\Testing\DuskServerInspector;
+use PHPUnit\Framework\Attributes\RequiresOperatingSystem;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 
 class DuskServerTest extends TestCase
 {
     /** @test */
+    #[Test]
     public function it_provides_the_laravel_public_directory()
     {
         $this->assertEquals(
@@ -19,6 +23,7 @@ class DuskServerTest extends TestCase
     }
 
     /** @test */
+    #[Test]
     public function it_provides_the_laravel_public_directory_from_custom_location()
     {
         $server = new DuskServer;
@@ -31,6 +36,7 @@ class DuskServerTest extends TestCase
     }
 
     /** @test */
+    #[Test]
     public function it_fails_when_there_is_a_server_on_the_host_and_port_already()
     {
         $a = new DuskServerInspector(new DuskServer);
@@ -55,6 +61,7 @@ class DuskServerTest extends TestCase
     }
 
     /** @test */
+    #[Test]
     public function it_disables_process_output_so_the_server_pipe_cannot_fill()
     {
         $inspector = new DuskServerInspector(new DuskServer);
@@ -84,6 +91,10 @@ class DuskServerTest extends TestCase
      * @requires extension posix
      * @requires OS Linux|Darwin
      */
+    #[Test]
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    #[RequiresOperatingSystem('Linux|Darwin')]
     public function it_stops_php_cli_server_workers_along_with_the_server()
     {
         $_SERVER['PHP_CLI_SERVER_WORKERS'] = '3';
@@ -149,6 +160,7 @@ class DuskServerTest extends TestCase
     }
 
     /** @test */
+    #[Test]
     public function an_early_exit_does_not_leave_an_orphan_server()
     {
         switch ($pid = pcntl_fork()) {

@@ -8,6 +8,7 @@ use Orchestra\Testbench\Attributes\WithConfig;
 use Orchestra\Testbench\Concerns\WithLaravelMigrations;
 use Orchestra\Testbench\Dusk\TestCase;
 use Orchestra\Testbench\Factories\UserFactory;
+use PHPUnit\Framework\Attributes\Test;
 
 #[WithConfig('app.key', 'AckfSECXIvnK5r28GVIWUAxmbBSjTsmF')]
 #[WithConfig('database.default', 'sqlite')]
@@ -17,6 +18,7 @@ class AuthTest extends TestCase
     use WithLaravelMigrations;
 
     /** @test */
+    #[Test]
     public function can_authenticate_user()
     {
         $user = UserFactory::new()->create();

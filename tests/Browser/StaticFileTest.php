@@ -5,6 +5,7 @@ namespace Orchestra\Testbench\Dusk\Tests\Browser;
 use Illuminate\Filesystem\Filesystem;
 use Laravel\Dusk\Browser;
 use Orchestra\Testbench\Dusk\TestCase;
+use PHPUnit\Framework\Attributes\Test;
 
 class StaticFileTest extends TestCase
 {
@@ -32,6 +33,7 @@ class StaticFileTest extends TestCase
     }
 
     /** @test */
+    #[Test]
     public function it_serves_existing_files_from_the_public_path()
     {
         $this->browse(static fn (Browser $browser) => $browser
@@ -42,6 +44,7 @@ class StaticFileTest extends TestCase
     }
 
     /** @test */
+    #[Test]
     public function it_routes_other_requests_to_laravel()
     {
         $this->browse(static fn (Browser $browser) => $browser
