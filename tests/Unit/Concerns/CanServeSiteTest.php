@@ -4,6 +4,7 @@ namespace Orchestra\Testbench\Dusk\Tests\Unit\Concerns;
 
 use Orchestra\Testbench\Dusk\Concerns\CanServeSite;
 use Orchestra\Testbench\Dusk\Testing\DuskServerInspector;
+use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 
 use function Orchestra\Testbench\Dusk\default_skeleton_path;
@@ -11,6 +12,7 @@ use function Orchestra\Testbench\Dusk\default_skeleton_path;
 class CanServeSiteTest extends TestCase
 {
     /** @test */
+    #[Test]
     public function it_starts_and_stops_a_server()
     {
         $dummy = new CanServeSiteDummy;
@@ -37,6 +39,7 @@ class CanServeSiteTest extends TestCase
     }
 
     /** @test */
+    #[Test]
     public function it_stops_an_existing_server_and_starts_a_new_one_with_consecutive_serve_requests()
     {
         $dummy = new CanServeSiteDummy;
