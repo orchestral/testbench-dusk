@@ -2,6 +2,30 @@
 
 This changelog references the relevant changes (bug and security fixes) done to `orchestra/testbench-dusk`.
 
+## 11.7.1
+
+Released: 2026-12-20
+
+### Changes
+
+* Update minimum support for Testbench v11.5.0+. ([v11.4.1...v11.5.0](https://github.com/orchestral/testbench/compare/v11.4.1...v11.5.0))
+* Update minimum support for Testbench Core v11.8.0+. ([v11.7.1...v11.8.0](https://github.com/orchestral/testbench-core/compare/v11.7.1...v11.8.0))
+
+## 11.7.0
+
+Released: 2026-12-18
+
+### Changes
+
+* Update minimum support for Testbench v11.4.1+. ([v11.4.0...v11.4.1](https://github.com/orchestral/testbench/compare/v11.4.0...v11.4.1))
+* Update minimum support for Testbench Core v11.7.1+. ([v11.6.0...v11.7.1](https://github.com/orchestral/testbench-core/compare/v11.6.0...v11.7.1))
+* Refactor `Orchestra\Testbench\Dusk\DuskServer`.
+* Serve static files before building the application in `server.php`.
+* Stop PHP CLI server workers along with the Dusk server.
+* Wait for PHP CLI server workers to release the port when stopping.
+* Improves support for Pest.
+* Use `waitUntilWebserverIsStopped()` from `RemoteWebServer`.
+
 ## 11.6.0
 
 Released: 2026-10-27

@@ -31,7 +31,7 @@ class CanServeSiteTest extends TestCase
         $this->assertTrue($inspector->isRunning());
 
         $dummy::stopServing();
-        $inspector->stop($inspector);
+        $inspector->stop();
 
         $this->assertTrue($process->isTerminated());
         $this->assertFalse($inspector->isRunning());

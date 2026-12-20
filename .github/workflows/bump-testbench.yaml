@@ -1,0 +1,205 @@
+name: bump-testbench
+
+# Triggered by orchestra/testbench's "release" workflow whenever a testbench release is published.
+# Opens (or updates) a PR against the matching branch which bumps the orchestra/testbench requirement:
+# - develop (when it targets the same major version) uses "~", and also runs `composer run sync`.
+# - Other branches ({major}.x) use "^".
+# No release is made.
+#
+# NOTE: repository_dispatch and workflow_dispatch always run this file from the default branch.
+
+on:
+  repository_dispatch:
+    types: [testbench-released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'orchestra/testbench release tag (e.g. v11.4.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bump-testbench-${{ github.event.client_payload.tag || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+
+    env:
+      TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+
+    steps:
+      # A GitHub App token (rather than GITHUB_TOKEN) lets the generated PR trigger the test workflows.
+      # Requires the TESTBENCH_APP_CLIENT_ID variable and TESTBENCH_APP_PRIVATE_KEY secret.
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.TESTBENCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TESTBENCH_APP_PRIVATE_KEY }}
+
+      - name: Resolve target branch
+        id: target
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ ! "$TAG" =~ ^v(([0-9]+)\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::Invalid orchestra/testbench tag '$TAG'"
+            exit 1
+          fi
+
+          version="${BASH_REMATCH[1]}"
+          major="${BASH_REMATCH[2]}"
+
+          default_constraint=$(gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/${GITHUB_REPOSITORY}/contents/composer.json?ref=${DEFAULT_BRANCH}" \
+            | jq -r '.require["orchestra/testbench"] // ""')
+
+          if [[ "$default_constraint" =~ ^[^0-9]*${major}\. ]]; then
+            branch="$DEFAULT_BRANCH"
+            constraint="~${version}"
+          elif gh api "repos/${GITHUB_REPOSITORY}/branches/${major}.x" >/dev/null 2>&1; then
+            branch="${major}.x"
+            constraint="^${version}"
+          else
+            echo "::notice::No branch of ${GITHUB_REPOSITORY} targets orchestra/testbench ${major}, nothing to do for ${TAG}."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          {
+            echo "skip=false"
+            echo "version=${version}"
+            echo "branch=${branch}"
+            echo "constraint=${constraint}"
+            echo "sync=$([ "$branch" = "$DEFAULT_BRANCH" ] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout ${{ steps.target.outputs.branch }}
+        if: steps.target.outputs.skip == 'false'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.target.outputs.branch }}
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Update composer.json
+        id: bump
+        if: steps.target.outputs.skip == 'false'
+        env:
+          VERSION: ${{ steps.target.outputs.version }}
+          CONSTRAINT: ${{ steps.target.outputs.constraint }}
+          BRANCH: ${{ steps.target.outputs.branch }}
+        run: |
+          current=$(jq -r '.require["orchestra/testbench"] // ""' composer.json)
+
+          if [ -z "$current" ]; then
+            echo "::error::composer.json on ${BRANCH} does not require orchestra/testbench."
+            exit 1
+          fi
+
+          # Compare with the lowest version allowed by the current constraint (e.g. "^9.18.0" => "9.18.0").
+          previous=$(grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' <<< "$current" | head -n1)
+
+          if [ "$(printf '%s\n%s\n' "$VERSION" "$previous" | sort -V | tail -n1)" = "$previous" ]; then
+            echo "::notice::${BRANCH} already requires orchestra/testbench ${current}, nothing to do for ${TAG}."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Replace the constraint without reformatting composer.json.
+          CURRENT="$current" perl -0pi -e 's/("orchestra\/testbench"\s*:\s*)"\Q$ENV{CURRENT}\E"/$1"$ENV{CONSTRAINT}"/' composer.json
+
+          if [ "$(jq -r '.require["orchestra/testbench"]' composer.json)" != "$CONSTRAINT" ]; then
+            echo "::error::Unable to update orchestra/testbench constraint in composer.json."
+            exit 1
+          fi
+
+          echo "previous=${current}" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Setup PHP
+        if: steps.target.outputs.skip == 'false' && steps.bump.outputs.skip == 'false'
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: dom, curl, libxml, mbstring, zip, pcntl, pdo, sqlite, pdo_sqlite
+          tools: composer:latest
+          coverage: none
+
+      # Packagist may take a moment to pick up a release that was just published, hence the retries.
+      # No --prefer-dist: it overrides composer.json's preferred-install, and bin/sync needs
+      # orchestra/testbench-core from source (workbench/ is export-ignored from dist).
+      - name: Install dependencies
+        if: steps.target.outputs.skip == 'false' && steps.bump.outputs.skip == 'false'
+        env:
+          COMPOSER_ROOT_VERSION: ${{ steps.target.outputs.branch == github.event.repository.default_branch && format('dev-{0}', steps.target.outputs.branch) || format('{0}-dev', steps.target.outputs.branch) }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            composer update --no-interaction && exit 0
+            echo "::warning::composer update failed (attempt ${attempt}), retrying in 60s..."
+            sleep 60
+          done
+          exit 1
+
+      - name: Commit version bump
+        if: steps.target.outputs.skip == 'false' && steps.bump.outputs.skip == 'false'
+        env:
+          PR_BRANCH: chore/testbench-${{ steps.target.outputs.branch }}
+          VERSION: ${{ steps.target.outputs.version }}
+          CONSTRAINT: ${{ steps.target.outputs.constraint }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -b "$PR_BRANCH"
+          git commit -m "Bump \`orchestra/testbench\` to \`${CONSTRAINT}\`" -- composer.json
+
+      - name: Run composer run sync
+        if: steps.target.outputs.skip == 'false' && steps.bump.outputs.skip == 'false' && steps.target.outputs.sync == 'true'
+        run: composer run sync
+
+      - name: Commit sync changes if available
+        if: steps.target.outputs.skip == 'false' && steps.bump.outputs.skip == 'false' && steps.target.outputs.sync == 'true'
+        run: |
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync files from \`orchestra/testbench-core\`" --no-verify
+          fi
+
+      - name: Open pull request
+        if: steps.target.outputs.skip == 'false' && steps.bump.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BASE: ${{ steps.target.outputs.branch }}
+          VERSION: ${{ steps.target.outputs.version }}
+          CONSTRAINT: ${{ steps.target.outputs.constraint }}
+          PREVIOUS: ${{ steps.bump.outputs.previous }}
+          SYNC: ${{ steps.target.outputs.sync }}
+          PR_BRANCH: chore/testbench-${{ steps.target.outputs.branch }}
+        run: |
+          git push --force origin "$PR_BRANCH"
+
+          title="[${BASE}] Bump \`orchestra/testbench\` to \`${CONSTRAINT}\`"
+          {
+            echo "Bumps \`orchestra/testbench\` from \`${PREVIOUS}\` to \`${CONSTRAINT}\` following the [v${VERSION} release](https://github.com/orchestral/testbench/releases/tag/v${VERSION})."
+            if [ "$SYNC" = "true" ]; then
+              echo
+              echo "Also runs \`composer run sync\`, so files copied from \`orchestra/testbench-core\` stay up to date."
+            fi
+            echo
+            echo "---"
+            echo
+            echo "Opened by the \`bump-testbench\` workflow. No release is made."
+          } > "$RUNNER_TEMP/body.md"
+
+          state=$(gh pr view "$PR_BRANCH" --json state --jq .state 2>/dev/null || true)
+          if [ "$state" = "OPEN" ]; then
+            gh pr edit "$PR_BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base "$BASE" --head "$PR_BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          fi

@@ -1,0 +1,150 @@
+name: release
+
+# Tags and publishes a GitHub release when a PR opened by prepare-release.yaml is merged.
+# Release notes are the latest entry of the CHANGELOG-{major}.x.md changed by the PR (without the version heading and date).
+#
+# After a release from develop, develop is merged into {major}.x (e.g. 11.x), and orchestra/testbench's "~" constraint
+# (which develop uses, see bump-testbench.yaml) becomes "^" there.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: >-
+      github.event.pull_request.merged &&
+      startsWith(github.event.pull_request.head.ref, 'chore/release-') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+
+    outputs:
+      version: ${{ steps.notes.outputs.version }}
+
+    env:
+      TARGET: ${{ github.event.pull_request.merge_commit_sha }}
+      LATEST: ${{ github.event.pull_request.base.ref == github.event.repository.default_branch }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 2
+
+      - name: Extract release notes
+        id: notes
+        run: |
+          changelog=$(git diff --name-only HEAD^ HEAD | grep -m1 -E '^CHANGELOG-[0-9]+\.x\.md$' || true)
+
+          if [ -z "$changelog" ]; then
+            echo "::error::The merged PR did not change a CHANGELOG-{major}.x.md file."
+            exit 1
+          fi
+
+          version=$(grep -m1 -E '^## [0-9]+\.[0-9]+\.[0-9]+[[:space:]]*$' "$changelog" | sed -E 's/^## ([0-9.]+).*/\1/')
+
+          if [ -z "$version" ]; then
+            echo "::error::Unable to find the latest version in $changelog"
+            exit 1
+          fi
+
+          awk '/^## /{n++; next} n==1' "$changelog" | grep -v '^Released: ' | sed '/./,$!d' > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        env:
+          VERSION: ${{ steps.notes.outputs.version }}
+        run: |
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "::warning::Release v${VERSION} already exists, skipping."
+            exit 0
+          fi
+
+          gh release create "v${VERSION}" \
+            --target "$TARGET" \
+            --title "v${VERSION}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --latest="$LATEST"
+
+  merge-up:
+    needs: release
+    if: github.event.pull_request.base.ref == 'develop'
+    runs-on: ubuntu-latest
+
+    env:
+      SOURCE: ${{ github.event.pull_request.merge_commit_sha }}
+      VERSION: ${{ needs.release.outputs.version }}
+
+    steps:
+      # A GitHub App token (rather than GITHUB_TOKEN) lets the push trigger the test workflows on {major}.x.
+      # Requires the TESTBENCH_APP_CLIENT_ID variable and TESTBENCH_APP_PRIVATE_KEY secret.
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.TESTBENCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TESTBENCH_APP_PRIVATE_KEY }}
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Merge develop into {major}.x
+        run: |
+          target="${VERSION%%.*}.x"
+
+          if ! git ls-remote --exit-code --heads origin "$target" >/dev/null; then
+            echo "::notice::There is no ${target} branch, nothing to merge."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$target" "origin/${target}"
+
+          # Merge the released commit rather than the tip of develop, which may have moved on since.
+          if ! git merge --no-ff --no-edit -m "Merge branch 'develop' into ${target}" "$SOURCE"; then
+            conflicts=$(git diff --name-only --diff-filter=U)
+
+            if [ "$conflicts" != "composer.json" ]; then
+              git merge --abort
+              echo "::error::Merging develop into ${target} conflicts (${conflicts//$'\n'/, }): merge it manually."
+              exit 1
+            fi
+
+            # composer.json conflicts on every release after the first: ${target} has "^" where develop bumped "~".
+            # ${target} only differs from develop by that constraint, so take develop's and convert it again below.
+            git checkout --theirs -- composer.json
+            git add composer.json
+            git commit --no-edit
+          fi
+
+          # develop pins orchestra/testbench to a minor ("~11.5.0"); {major}.x allows any later minor ("^11.5.0").
+          current=$(jq -r '.require["orchestra/testbench"] // ""' composer.json)
+          constraint="${current//\~/^}"
+
+          if [ "$constraint" != "$current" ]; then
+            # Replace the constraint without reformatting composer.json.
+            CURRENT="$current" CONSTRAINT="$constraint" perl -0pi -e 's/("orchestra\/testbench"\s*:\s*)"\Q$ENV{CURRENT}\E"/$1"$ENV{CONSTRAINT}"/' composer.json
+
+            if [ "$(jq -r '.require["orchestra/testbench"]' composer.json)" != "$constraint" ]; then
+              echo "::error::Unable to update orchestra/testbench constraint in composer.json."
+              exit 1
+            fi
+
+            git add composer.json
+            git commit --amend --no-edit
+            echo "Changed orchestra/testbench from ${current} to ${constraint} on ${target}."
+          fi
+
+          git push origin "$target"
