@@ -2,6 +2,15 @@
 
 This changelog references the relevant changes (bug and security fixes) done to `orchestra/testbench-dusk`.
 
+## 11.7.1
+
+Released: 2026-12-20
+
+### Changes
+
+* Update minimum support for Testbench v11.5.0+. ([v11.4.1...v11.5.0](https://github.com/orchestral/testbench/compare/v11.4.1...v11.5.0))
+* Update minimum support for Testbench Core v11.8.0+. ([v11.7.1...v11.8.0](https://github.com/orchestral/testbench-core/compare/v11.7.1...v11.8.0))
+
 ## 11.7.0
 
 Released: 2026-12-18
